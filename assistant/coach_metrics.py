@@ -1052,3 +1052,64 @@ def zone_watts(ftp: float | None, upper_pcts: Sequence[float] | None) -> list[di
         out.append({"zone": f"Z{n}", "low_w": low, "high_w": high})
         low = (high or 0) + 1
     return out
+
+
+# -- body weight ---------------------------------------------------------------
+
+# Section 11 "Body Weight Handling": a number is surfaced only when enough
+# weigh-ins stand behind it. A failed gate leaves the key out; absence is the
+# signal. A single day's swing is gut content and water, so there is no daily
+# delta and no hydration correction.
+WEIGHT_LATEST_MAX_AGE_DAYS = 14
+WEIGHT_AVG_DAYS, WEIGHT_AVG_MIN = 7, 4
+WEIGHT_SLOPE_DAYS, WEIGHT_SLOPE_MIN = 28, 14
+
+
+def weigh_ins(rows: list[dict[str, Any]], field: str = "weight") -> dict[date, float]:
+    """The wellness `field` series as {date: kg}; empty and zero entries dropped."""
+    out: dict[date, float] = {}
+    for r in rows:
+        try:
+            d = date.fromisoformat(str(r.get("id")))
+            v = float(r.get(field))
+        except (TypeError, ValueError):
+            continue
+        if v > 0:
+            out[d] = v
+    return out
+
+
+def _slope_per_week(points: list[tuple[int, float]]) -> float | None:
+    """Least-squares slope of (day index, value), in units per week."""
+    if len(points) < 2:
+        return None
+    mx = statistics.fmean(x for x, _ in points)
+    my = statistics.fmean(y for _, y in points)
+    den = sum((x - mx) ** 2 for x, _ in points)
+    if den == 0:
+        return None
+    return sum((x - mx) * (y - my) for x, y in points) / den * 7
+
+
+def weight_block(
+    series: dict[date, float], today: date, unit: str = "kg", digits: int = 1
+) -> dict[str, Any]:
+    """Gated weight trend as of `today`. Keys whose gate fails are absent.
+    `unit` only names the keys (`latest_kg`, `latest_pct`...); the maths is the same."""
+    known = {d: v for d, v in series.items() if d <= today}
+    out: dict[str, Any] = {}
+    if known:
+        last = max(known)
+        if (today - last).days <= WEIGHT_LATEST_MAX_AGE_DAYS:
+            out[f"latest_{unit}"] = round(known[last], digits)
+            out["latest_date"] = last.isoformat()
+    in7 = [v for d, v in known.items() if 0 <= (today - d).days < WEIGHT_AVG_DAYS]
+    if len(in7) >= WEIGHT_AVG_MIN:
+        out[f"avg_7d_{unit}"] = round(statistics.fmean(in7), digits)
+    pts = [((d - today).days, v) for d, v in known.items()
+           if 0 <= (today - d).days < WEIGHT_SLOPE_DAYS]
+    if len(pts) >= WEIGHT_SLOPE_MIN:
+        slope = _slope_per_week(pts)
+        if slope is not None:
+            out[f"slope_28d_{unit}_per_week"] = round(slope, 3)
+    return out

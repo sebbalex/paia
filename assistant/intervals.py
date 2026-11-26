@@ -475,6 +475,25 @@ def _eftp(row: dict[str, Any] | None) -> float | None:
     return None
 
 
+# Wellness keys readiness() already reads or reports; everything else non-null
+# in the day's row goes to `wellness_extra`. sportInfo is nested and surfaced
+# as eFTP by coach_load, so it is not repeated here.
+_WELLNESS_MAPPED = frozenset({
+    "id", "hrv", "restingHR", "sleepSecs", "sleepScore", "ctl", "atl", "atlLoad",
+    "fatigue", "soreness", "stress", "mood", "motivation", "injury", "updated",
+    "sportInfo",
+})
+_WELLNESS_EXTRA_CAP = 40
+
+
+def wellness_extra(row: dict[str, Any] | None, advice_field: str | None) -> dict[str, Any]:
+    """Every non-null key of the wellness row that nothing else reports, by key.
+    It makes the Intervals wellness schema self-documenting. Context only."""
+    skip = _WELLNESS_MAPPED | ({advice_field} if advice_field else set())
+    keys = sorted(k for k, v in (row or {}).items() if v is not None and k not in skip)
+    return {k: row[k] for k in keys[:_WELLNESS_EXTRA_CAP]}  # type: ignore[index]
+
+
 def readiness(rows: list[dict[str, Any]], today: date, cutover: date | None) -> dict[str, Any]:
     key = today.isoformat()
     row = next((r for r in rows if r.get("id") == key), None)
@@ -543,6 +562,7 @@ def readiness(rows: list[dict[str, Any]], today: date, cutover: date | None) -> 
         },
         "hrv_cutover_date": cutover.isoformat() if cutover else None,
         "wellness_updated": (row or {}).get("updated"),
+        "wellness_extra": wellness_extra(row, advice_field),
         "missing_inputs": missing,
     }
 
@@ -655,6 +675,7 @@ def load(
         "durability_running": _run_durability(visible, run_reads, today)
         if run_reads is not None else None,
         "activities_28d": {"visible": len(visible), "hidden_strava": hidden},
+        "weight": m.weight_block(m.weigh_ins(rows), today),
         "missing_inputs": missing,
     }
 
@@ -959,7 +980,12 @@ def sessions(acts: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def power_curve(payload: dict[str, Any] | None) -> dict[str, Any]:
+def power_curve(
+    payload: dict[str, Any] | None, weigh_in: tuple[float, str] | None = None
+) -> dict[str, Any]:
+    """`weigh_in` is the latest wellness (kg, date). The curve payload's own
+    `weight` is a profile snapshot that can sit unchanged for weeks, so a
+    recent weigh-in wins and the curve's weight is the fallback."""
     curves, weight, window = {}, None, {}
     for c in (payload or {}).get("list") or []:
         cid = c.get("id")
@@ -969,9 +995,21 @@ def power_curve(payload: dict[str, Any] | None) -> dict[str, Any]:
         weight = weight or c.get("weight")
         window[cid] = [str(c.get("start_date_local"))[:10], str(c.get("end_date_local"))[:10]]
     missing = [f"no {cid} curve returned" for cid in _CURVES if cid not in curves]
+    weight_note = None
+    if weigh_in:
+        weight, weight_date, source = weigh_in[0], weigh_in[1], "wellness"
+    else:
+        weight_date, source = None, "power_curve"
+        if weight:
+            weight_note = (f"no weigh-in in the last {m.WEIGHT_LATEST_MAX_AGE_DAYS} days: "
+                           "W/kg use the weight stored with the power curve, which may be "
+                           "out of date")
     return {
         "sport": "Ride (all bikes with power; MTB rides without power add nothing)",
         "weight_kg": _r(weight),
+        "weight_date": weight_date,
+        "weight_source": source if weight else None,
+        **({"weight_note": weight_note} if weight_note else {}),
         "windows": window,
         "profile": m.power_profile(curves, weight, "42d", "1y"),
         "note": "best single effort per duration in each window. A low recent "
@@ -1105,22 +1143,28 @@ def _easy_run(a: dict[str, Any]) -> bool:
 
 
 def history(
-    rows: list[dict[str, Any]], acts: list[dict[str, Any]], ftp: Any
+    rows: list[dict[str, Any]], acts: list[dict[str, Any]], ftp: Any,
+    today: date | None = None,
 ) -> dict[str, Any]:
     weeks: dict[str, dict[str, Any]] = {}
+    series = m.weigh_ins(rows)
     for r in sorted(rows, key=lambda r: r.get("id", "")):
         try:
             d = date.fromisoformat(str(r.get("id")))
         except ValueError:
             continue
         y, w, _ = d.isocalendar()
-        wk = weeks.setdefault(f"{y}-W{w:02d}", {"load": 0.0, "hrv": [], "rhr": [], "sleep": []})
+        wk = weeks.setdefault(
+            f"{y}-W{w:02d}", {"load": 0.0, "hrv": [], "rhr": [], "sleep": [], "weight": []}
+        )
         wk["load"] += float(r.get("atlLoad") or 0)
         wk["ctl"], wk["atl"] = r.get("ctl"), r.get("atl")
         wk["eftp"] = _eftp(r) or wk.get("eftp")
         for field, key in (("hrv", "hrv"), ("restingHR", "rhr"), ("sleepSecs", "sleep")):
             if r.get(field) is not None:
                 wk[key].append(float(r[field]))
+        if d in series:
+            wk["weight"].append(series[d])
     ef: dict[str, list[float]] = {}
     pwhr: dict[str, list[float]] = {}
     ride_h: dict[str, float] = {}
@@ -1166,6 +1210,7 @@ def history(
                 "hrv_mean": mean(v["hrv"]),
                 "rhr_mean": mean(v["rhr"]),
                 "sleep_h_mean": mean([s / 3600 for s in v["sleep"]], 2),
+                "weight_kg_mean": mean(v["weight"], 1),
                 "ef_rides_mean": mean(ef.get(k, []), 2),
                 "power_hr_z2_mean": mean(pwhr.get(k, []), 2),
                 "ride_hours_visible": round(ride_h.get(k, 0.0), 1),
@@ -1175,6 +1220,7 @@ def history(
             }
             for k, v in weeks.items()
         ],
+        "weight": m.weight_block(series, today or date.today()),
         "activities": {"visible": len(acts) - hidden, "hidden_strava": hidden},
         "missing_inputs": (
             [f"{hidden} Strava-sourced activities hidden: EF trends cover visible sessions only"]
@@ -1393,7 +1439,9 @@ def build_tools(icu: Intervals, clock=date.today, desk: Any = None) -> list[Any]
         "baseline, last night's sleep, ImReady4 advice if the bridge writes "
         "it, the subjective wellness fields they filled in, and CTL/ATL/TSB. "
         "Numbers are computed; use them as given and never redo the math. "
-        "readiness_source says which signal the call rests on. Read-only.",
+        "readiness_source says which signal the call rests on. wellness_extra "
+        "lists every other non-null field of that day's wellness row, raw, as "
+        "context only (never a decision input). Read-only.",
         {"date": Annotated[str, "YYYY-MM-DD. Leave empty for today."]},
     )
     async def coach_readiness(args: dict[str, Any]) -> dict[str, Any]:
@@ -1419,7 +1467,9 @@ def build_tools(icu: Intervals, clock=date.today, desk: Any = None) -> list[Any]
         "steady rides, 7d vs 28d, with its reliability gate), the same for "
         "runs on pace:HR (durability_running), and ACWR -- "
         "which is load context only, never a reason on its own to change a "
-        "session. Read-only.",
+        "session. weight: latest weigh-in, 7-day mean and 28-day slope from "
+        "the wellness series; a key is absent when too few weigh-ins stand "
+        "behind it. Read-only.",
         {"date": Annotated[str, "YYYY-MM-DD. Leave empty for today."]},
     )
     async def coach_load(args: dict[str, Any]) -> dict[str, Any]:
@@ -1437,7 +1487,7 @@ def build_tools(icu: Intervals, clock=date.today, desk: Any = None) -> list[Any]
         for a in acts or []:
             if needs_streams(a):
                 run_reads[str(a.get("id"))] = run_decoupling(a, await _streams(a))
-        return _text(load(rows or [], acts or [], day), _merge_meta(m1, m2))
+        return _text(load(rows or [], acts or [], day, run_reads), _merge_meta(m1, m2))
 
     @tool(
         "coach_activity",
@@ -1494,15 +1544,27 @@ def build_tools(icu: Intervals, clock=date.today, desk: Any = None) -> list[Any]
         "Cycling only. Best ride power at 5 s, 1 min, 5 min, 20 min and 60 min over the "
         "last 42 days, 84 days and year, with W/kg and the 42-day figure as % "
         "of the year's best. Shows where they are strong and what has been lost "
-        "or never trained. Read-only.",
+        "or never trained. W/kg use the latest weigh-in (weight_date, "
+        "weight_source). Read-only.",
         {},
     )
     async def coach_power_curve(args: dict[str, Any]) -> dict[str, Any]:
+        today = clock()
         try:
             payload, meta = await icu.power_curves()
         except IntervalsError as exc:
             return _fail(str(exc))
-        return _text(power_curve(payload), meta)
+        weigh_in = None
+        try:
+            rows, _ = await icu.wellness(
+                today - timedelta(days=m.WEIGHT_LATEST_MAX_AGE_DAYS), today, today
+            )
+            w = m.weight_block(m.weigh_ins(rows or []), today)
+            if "latest_kg" in w:
+                weigh_in = (w["latest_kg"], w["latest_date"])
+        except IntervalsError:
+            log.warning("wellness unreadable for the power-curve weight")
+        return _text(power_curve(payload, weigh_in), meta)
 
     @tool(
         "coach_pace_curve",
@@ -1566,7 +1628,8 @@ def build_tools(icu: Intervals, clock=date.today, desk: Any = None) -> list[Any]
         "Weekly trend over the last N days (default 182, max 365): CTL and "
         "ATL at week end, weekly load, eFTP, mean HRV, RHR and sleep, and "
         "mean efficiency factor and Pw:HR in Z2 of visible rides, ride hours, "
-        "run hours and km, "
+        "run hours and km, weekly mean weight, and the gated weight block (latest, "
+        "7-day mean, 28-day slope; absent keys mean too few weigh-ins), "
         "plus the FTP set in Intervals.icu. For block reviews and 'am I "
         "getting fitter'. Read-only.",
         {"days": Annotated[int, "How far back, 28 to 365. Default 182."]},
@@ -1589,7 +1652,7 @@ def build_tools(icu: Intervals, clock=date.today, desk: Any = None) -> list[Any]
             (s for s in settings or [] if "Ride" in (s.get("types") or [])), {}
         )
         return _text(
-            history(rows or [], acts or [], ride.get("ftp")), _merge_meta(m1, m2, m3)
+            history(rows or [], acts or [], ride.get("ftp"), today), _merge_meta(m1, m2, m3)
         )
 
     @tool(

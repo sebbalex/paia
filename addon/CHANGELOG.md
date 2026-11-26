@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.34
+
+- Coach: gated body-weight block (latest, 7-day mean, 28-day slope) in coach_load and coach_history, weekly mean weight, wellness_extra in coach_readiness, coach_power_curve W/kg on the latest weigh-in; coach_load now passes run reads so durability_running is filled.
+
 ## 0.3.33
 
 - Add `recall_embed` option: off makes memory_search match words only and never loads the embedding model, for hosts short on RAM.

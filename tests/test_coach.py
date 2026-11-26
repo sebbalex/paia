@@ -896,8 +896,65 @@ def test_running() -> None:
     check("run is a plan type", body["type"], "Run")
 
 
+def test_weight() -> None:
+    def rows_with(offsets: list[int], base: float = 72.0, step: float = 0.0) -> list[dict]:
+        return [{"id": day(o), "weight": round(base + o * step, 2)} for o in offsets]
+
+    # Dense, falling 0.1 kg/day = 0.7 kg/week, 28 daily weigh-ins.
+    w = m.weight_block(m.weigh_ins(rows_with(range(28), 72.0, 0.1)), TODAY)
+    check("weight latest", (w["latest_kg"], w["latest_date"]), (72.0, day(0)))
+    check("weight 7d mean", w["avg_7d_kg"], 72.3)
+    check("weight slope per week", w["slope_28d_kg_per_week"], -0.7)
+    # Sparse: 3 in 7d, 10 in 28d -> only latest survives; keys absent, not null.
+    w = m.weight_block(m.weigh_ins(rows_with([0, 2, 5, 9, 12, 15, 18, 21, 24, 27])), TODAY)
+    check("weight sparse keeps latest only", sorted(w), ["latest_date", "latest_kg"])
+    # Stale: newest entry 15 days old -> nothing at all.
+    w = m.weight_block(m.weigh_ins(rows_with([15, 16, 17, 18, 19, 20])), TODAY)
+    check("weight stale latest absent", w, {})
+    # 14 weigh-ins in 28d unlocks the slope; 13 does not.
+    check("weight slope gate 14", "slope_28d_kg_per_week" in m.weight_block(
+        m.weigh_ins(rows_with(range(0, 28, 2))), TODAY), True)
+    check("weight slope gate 13", "slope_28d_kg_per_week" in m.weight_block(
+        m.weigh_ins(rows_with(range(0, 26, 2))), TODAY), False)
+    check("weight ignores null and zero",
+          m.weigh_ins([{"id": day(0), "weight": None}, {"id": day(1), "weight": 0}]), {})
+
+    merged = wellness_rows()
+    for r in merged:
+        if (TODAY - date.fromisoformat(r["id"])).days < 5:
+            r["weight"] = 71.0
+    hh = icu_mod.history(merged, [], 273, TODAY)
+    check("history weight block latest", hh["weight"]["latest_kg"], 71.0)
+    check("history weekly mean weight present",
+          any(wk["weight_kg_mean"] == 71.0 for wk in hh["weeks"]), True)
+    check("load carries weight", icu_mod.load(merged, [], TODAY)["weight"]["latest_kg"], 71.0)
+
+    curve = {"list": [{"id": "42d", "secs": [5, 60, 300, 1200, 3600],
+                       "values": [846, 388, 283, 265, 197], "weight": 72.1,
+                       "start_date_local": "2026-09-08T00:00:00", "end_date_local": "2026-10-20"}]}
+    pc = icu_mod.power_curve(curve, (71.3, day(3)))
+    check("power curve prefers weigh-in",
+          (pc["weight_kg"], pc["weight_date"], pc["weight_source"]), (71.3, day(3), "wellness"))
+    check("power curve wkg on weigh-in",
+          next(p for p in pc["profile"] if p["duration"] == "threshold_20m")["42d_wkg"], round(265 / 71.3, 2))
+    pc = icu_mod.power_curve(curve)
+    check("power curve fallback source",
+          (pc["weight_kg"], pc["weight_date"], pc["weight_source"]), (72.1, None, "power_curve"))
+
+    ex = icu_mod.wellness_extra(
+        {"id": day(0), "hrv": 60, "spO2": 96.0, "weight": 71.3, "bodyFat": None,
+         "TrainingAdvice": "go", "respiration": 14.2, "sportInfo": []}, "TrainingAdvice")
+    check("wellness_extra drops mapped and null", ex, {"respiration": 14.2, "spO2": 96.0, "weight": 71.3})
+    check("wellness_extra sorted", list(ex), ["respiration", "spO2", "weight"])
+    big = {f"k{i:02d}": i for i in range(60)}
+    check("wellness_extra capped", len(icu_mod.wellness_extra(big, None)), 40)
+    check("readiness carries wellness_extra",
+          icu_mod.readiness([{"id": day(0), "hrv": 60, "spO2": 96}], TODAY, None)["wellness_extra"],
+          {"spO2": 96})
+
+
 def main() -> int:
-    for test in (test_hrv, test_rhr_sleep, test_load_metrics, test_decision, test_zones_tid,
+    for test in (test_weight, test_hrv, test_rhr_sleep, test_load_metrics, test_decision, test_zones_tid,
                  test_durability, test_shaping, test_session_analysis, test_running, test_run_decoupling, test_client, test_tools, test_plan_workout, test_gate):
         test()
     if FAILURES:
