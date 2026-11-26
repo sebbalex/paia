@@ -1,5 +1,5 @@
 name: PAIA
-version: "0.3.32"
+version: "0.3.33"
 slug: paia
 description: >-
   A personal assistant that lives on this machine, talks over Telegram, and
@@ -144,6 +144,9 @@ schema:
   # first voice note, not into the image.
   whisper_model: list(tiny|base|small|medium|large-v3)?
   whisper_language: str?
+  # false = memory_search by words only: the embedding model never loads.
+  # For hosts short on RAM (the kernel OOM killer takes the process).
+  recall_embed: bool?
   # Hour of the night at which scripts/distill.py promotes the raw log into
   # the wiki. Remove the option entirely to turn distillation off.
   distill_hour: int(0,23)?

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.33
+
+- Add `recall_embed` option: off makes memory_search match words only and never loads the embedding model, for hosts short on RAM.
+
 ## 0.3.32
 
 - Coach: runs now carry lap_detail, pace, GAP pace and heart rate for every block, so a long run built from different blocks (no repeats) can be read per block.

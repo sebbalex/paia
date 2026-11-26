@@ -37,6 +37,11 @@ configuration:
   openrouter_search_model:
     name: OpenRouter search model
     description: OpenRouter only. Model used for web search; default perplexity/sonar.
+  recall_embed:
+    name: Semantic recall
+    description: >-
+      On by default. Off makes memory_search match words only and never loads
+      the embedding model, which saves RAM on a small host.
   openrouter_images:
     name: OpenRouter images
     description: OpenRouter only. Send images to the model; on by default.
