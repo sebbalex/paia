@@ -1,7 +1,7 @@
 # Section 11, vendored
 
 Upstream: https://github.com/CrankAddict/section-11 (MIT, see `LICENSE.md`).
-Pinned at commit `7d975baeeb84de09f8cd4d394b967f7341ad2669` (2026-11-11),
+Pinned at commit `bd635b0494bdb2bc1da44ae2f174349bd18ffef0` (2026-11-27),
 protocol version **11.113**. Copied unmodified; update with `scripts/update-section-11.sh [ref]`,
 which copies the files, bumps the line above and checks the cited headings.
 

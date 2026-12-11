@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.36
+
+- Section 11 reference README re-pinned to upstream bd635b0 (2026-11-27).
+
 ## 0.3.35
 
 - Dependencies updated to latest; pip-audit was reporting 88 advisories (pypdf, filelock, pyjwt, mcp, certifi, setuptools) and now reports none. Majors: pypdf 7, huggingface_hub 2, croniter 7, httpx 0.29, mcp 2. Floors in `requirements.txt` and `scraper/requirements.txt` raised to the tested versions.
