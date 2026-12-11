@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.35
+
+- Dependencies updated to latest; pip-audit was reporting 88 advisories (pypdf, filelock, pyjwt, mcp, certifi, setuptools) and now reports none. Majors: pypdf 7, huggingface_hub 2, croniter 7, httpx 0.29, mcp 2. Floors in `requirements.txt` and `scraper/requirements.txt` raised to the tested versions.
+
 ## 0.3.34
 
 - Coach: gated body-weight block (latest, 7-day mean, 28-day slope) in coach_load and coach_history, weekly mean weight, wellness_extra in coach_readiness, coach_power_curve W/kg on the latest weigh-in; coach_load now passes run reads so durability_running is filled.
